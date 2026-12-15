@@ -18,7 +18,7 @@ import { dispatchWebhook } from '@/lib/webhooks';
 import { serializeArtifact } from './artifacts';
 
 /** A run that has not updated its row for this long is considered dead and may be taken over. */
-const STALE_AFTER_MS = 6 * 60_000;
+const STALE_AFTER_SECONDS = 6 * 60;
 const MIN_TRANSCRIPT_CHARS = 40;
 
 export type AnalyzeOutcome =
@@ -67,14 +67,11 @@ export async function analyzeArtifact(
 ): Promise<AnalyzeOutcome> {
   const admin = createAdminClient();
 
-  // Atomic claim: only one runner may move the row into "transcribing".
-  const staleBefore = new Date(Date.now() - STALE_AFTER_MS).toISOString();
-  const { data: claimed, error: claimError } = await admin
-    .from('meeting_artifacts')
-    .update({ processing_status: 'transcribing', error_message: null })
-    .eq('id', artifactId)
-    .or(`processing_status.in.(pending,uploading,failed,completed),updated_at.lt."${staleBefore}"`)
-    .select('*');
+  // Atomic claim (SQL function): only one runner may move the row into "transcribing".
+  const { data: claimed, error: claimError } = await admin.rpc('claim_meeting_artifact', {
+    p_artifact_id: artifactId,
+    p_stale_after_seconds: STALE_AFTER_SECONDS,
+  });
   if (claimError) throw claimError;
 
   if (!claimed?.length) {

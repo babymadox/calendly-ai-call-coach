@@ -182,6 +182,28 @@ create trigger meeting_artifacts_touch
   before update on public.meeting_artifacts
   for each row execute function public.touch_updated_at();
 
+-- Atomic "claim" used by the analysis pipeline so a cron run, a browser retry
+-- and an API call can never analyze the same recording at the same time.
+-- Returns the row when the caller won the claim, nothing otherwise. A run that
+-- has not touched its row for p_stale_after_seconds is considered dead.
+create or replace function public.claim_meeting_artifact(p_artifact_id uuid, p_stale_after_seconds int default 360)
+returns setof public.meeting_artifacts
+language sql
+volatile
+as $$
+  update public.meeting_artifacts
+     set processing_status = 'transcribing',
+         error_message = null
+   where id = p_artifact_id
+     and (
+       processing_status in ('pending', 'uploading', 'failed', 'completed')
+       or updated_at < now() - make_interval(secs => p_stale_after_seconds)
+     )
+  returning *;
+$$;
+revoke all on function public.claim_meeting_artifact(uuid, int) from public, anon, authenticated;
+grant execute on function public.claim_meeting_artifact(uuid, int) to service_role;
+
 -- ── 8. polls & poll_votes ───────────────────────────────────────────────────
 create table public.polls (
   id                   uuid primary key default gen_random_uuid(),   -- also the public share id
@@ -330,55 +352,53 @@ create policy "poll_votes: poll owner can read" on public.poll_votes
 --
 -- Run this block SEPARATELY after deploying, with your real values substituted.
 -- It is commented out so the migration never schedules calls to a placeholder
--- URL. The same snippet lives in supabase/snippets/pg_cron_jobs.sql.
+-- URL. A ready-to-run copy lives in supabase/snippets/pg_cron_jobs.sql.
 --
 --   1. Dashboard → Database → Extensions → enable `pg_cron` and `pg_net`.
 --   2. Replace https://YOUR-APP.vercel.app and YOUR_CRON_SECRET below.
 --   3. Run it in the SQL editor.
 -- ════════════════════════════════════════════════════════════════════════════
-/*
-create extension if not exists pg_cron;
-create extension if not exists pg_net;
-
--- 24h + 15m email reminders, every 15 minutes
-select cron.schedule(
-  'call-coach-reminders',
-  '*/15 * * * *',
-  $$
-  select net.http_get(
-    url     := 'https://YOUR-APP.vercel.app/api/cron/reminders',
-    headers := jsonb_build_object('Authorization', 'Bearer YOUR_CRON_SECRET'),
-    timeout_milliseconds := 30000
-  );
-  $$
-);
-
--- Optional but recommended: Drive recording discovery every 15 minutes
--- (vercel.json only runs it once a day on the Hobby plan)
-select cron.schedule(
-  'call-coach-sync-recordings',
-  '7-59/15 * * * *',
-  $$
-  select net.http_get(
-    url     := 'https://YOUR-APP.vercel.app/api/cron/sync-recordings',
-    headers := jsonb_build_object('Authorization', 'Bearer YOUR_CRON_SECRET'),
-    timeout_milliseconds := 60000
-  );
-  $$
-);
-
--- Housekeeping: keep the pg_net / pg_cron logs from eating the 500 MB quota
-select cron.schedule(
-  'call-coach-prune-cron-logs',
-  '30 3 * * *',
-  $$
-  delete from cron.job_run_details where end_time < now() - interval '3 days';
-  delete from net._http_response   where created  < now() - interval '1 day';
-  $$
-);
-
--- Inspect / remove:
---   select jobid, jobname, schedule, active from cron.job;
---   select * from cron.job_run_details order by start_time desc limit 20;
---   select cron.unschedule('call-coach-reminders');
-*/
+-- create extension if not exists pg_cron;
+-- create extension if not exists pg_net;
+--
+-- -- 24h + 15m email reminders, every 15 minutes
+-- select cron.schedule(
+--   'call-coach-reminders',
+--   '*/15 * * * *',
+--   $$
+--   select net.http_get(
+--     url     := 'https://YOUR-APP.vercel.app/api/cron/reminders',
+--     headers := jsonb_build_object('Authorization', 'Bearer YOUR_CRON_SECRET'),
+--     timeout_milliseconds := 30000
+--   );
+--   $$
+-- );
+--
+-- -- Optional but recommended: Drive recording discovery every 15 minutes
+-- -- (vercel.json only runs it once a day on the Hobby plan)
+-- select cron.schedule(
+--   'call-coach-sync-recordings',
+--   '7-59/15 * * * *',
+--   $$
+--   select net.http_get(
+--     url     := 'https://YOUR-APP.vercel.app/api/cron/sync-recordings',
+--     headers := jsonb_build_object('Authorization', 'Bearer YOUR_CRON_SECRET'),
+--     timeout_milliseconds := 60000
+--   );
+--   $$
+-- );
+--
+-- -- Housekeeping: keep the pg_net / pg_cron logs from eating the 500 MB quota
+-- select cron.schedule(
+--   'call-coach-prune-cron-logs',
+--   '30 3 * * *',
+--   $$
+--   delete from cron.job_run_details where end_time < now() - interval '3 days';
+--   delete from net._http_response   where created  < now() - interval '1 day';
+--   $$
+-- );
+--
+-- -- Inspect / remove:
+-- --   select jobid, jobname, schedule, active from cron.job;
+-- --   select * from cron.job_run_details order by start_time desc limit 20;
+-- --   select cron.unschedule('call-coach-reminders');

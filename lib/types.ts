@@ -171,3 +171,9 @@ export interface PollVote {
   voter_email: string;
   created_at: string;
 }
+
+/** PostgREST returns one-to-one embeds as an object, but be tolerant of arrays. */
+export function one<T>(value: T | T[] | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}

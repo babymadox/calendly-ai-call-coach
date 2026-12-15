@@ -25,6 +25,10 @@
     "postcss": "^8.5.35",
     "tailwindcss": "^3.4.19",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2"
-  }
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "description": "Scheduling with a goal-driven AI call coach (Next.js, Supabase, Google Drive, Gemini)"
 }
